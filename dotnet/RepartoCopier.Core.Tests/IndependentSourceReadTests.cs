@@ -49,6 +49,45 @@ public sealed class IndependentSourceReadTests
     }
 
     [TestMethod]
+    public async Task FastDestinationCommitsWhileSlowReaderStillOwnsItsFullPool()
+    {
+        if (!OperatingSystem.IsWindows())
+            Assert.Inconclusive("Requires the Windows storage implementation.");
+
+        // More than one reader's pool: the blocked writer cannot let its producer finish reading.
+        var payload = Payload(CopyEngine.IndependentPoolCapacity(2) + 1, 253);
+        var (job, destinations, cleanup) = await RunWithSourceAsync(payload,
+            device => device with { PhysicalDeviceNumber = 0, MediaKind = StorageMediaKind.SolidState,
+                BusType = "NVMe", IsNetwork = false },
+            whileSlowDeviceBlocked: async (running, fastRoot) =>
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+                while (running.Snapshot()[0].Phase != DestinationPhase.Done)
+                {
+                    Assert.IsFalse(running.Completion.IsCompleted, "Job ended before the fast destination finished.");
+                    await Task.Delay(25, timeout.Token);
+                }
+
+                Assert.AreEqual(true, running.IndependentSourceReads);
+                Assert.IsFalse(running.Completion.IsCompleted);
+                Assert.IsNull(running.Snapshot()[1].CopyFinishedAt);
+                var fast = await File.ReadAllBytesAsync(Path.Combine(fastRoot, "payload.bin"));
+                Assert.IsTrue(payload.AsSpan().SequenceEqual(fast));
+            });
+        if (job is null) return;
+        await using (job)
+        {
+            try
+            {
+                Assert.IsTrue(job.Snapshot().All(snapshot => snapshot.Phase == DestinationPhase.Done));
+                var slow = await File.ReadAllBytesAsync(Path.Combine(destinations[1], "Source", "payload.bin"));
+                Assert.IsTrue(payload.AsSpan().SequenceEqual(slow));
+            }
+            finally { cleanup(); }
+        }
+    }
+
+    [TestMethod]
     public async Task SingleStreamSourceIsReadOnceWithReadAheadForEveryDestination()
     {
         // A USB hard disk: splitting it between readers divides its rate, so one shared reader feeds every
@@ -112,7 +151,8 @@ public sealed class IndependentSourceReadTests
     // Real preflight, paths, writers, hashing and file-system I/O; only the source classification is
     // overridden, because the CI runner's disk does not report the media under test.
     private static async Task<(CopyJob? Job, string[] Destinations, Action Cleanup)> RunWithSourceAsync(
-        byte[] payload, Func<StorageDeviceInfo, StorageDeviceInfo> classify, Action<string>? afterPreflight = null)
+        byte[] payload, Func<StorageDeviceInfo, StorageDeviceInfo> classify, Action<string>? afterPreflight = null,
+        Func<CopyJob, string, Task>? whileSlowDeviceBlocked = null)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -138,9 +178,30 @@ public sealed class IndependentSourceReadTests
             var effective = (string[])prepared.GetType().GetProperty("DestinationRoots")!.GetValue(prepared)!;
             var progress = effective.Select(path => new DestinationProgress(path, (ulong)payload.Length, 1)).ToArray();
             job = new CopyJob(progress);
+            StorageDeviceInfo[]? devices = null;
+            if (whileSlowDeviceBlocked is not null)
+            {
+                devices = (StorageDeviceInfo[])prepared.GetType().GetProperty("DestinationDevices")!.GetValue(prepared)!;
+                for (int i = 0; i < devices.Length; i++)
+                    devices[i] = devices[i] with { PhysicalDeviceNumber = (uint)i + 1 };
+                job.SetPaused(true);
+            }
             var run = (Task)typeof(CopyEngine).GetMethod("RunAsync", BindingFlags.NonPublic | BindingFlags.Static)!
                 .Invoke(null, [prepared, progress, new CopyOptions(), job])!;
             job.Attach(run);
+            if (whileSlowDeviceBlocked is not null)
+            {
+                // RunAsync attaches the real schedulers before its first copy-phase await.
+                var schedulers = (IReadOnlyCollection<DeviceScheduler>)typeof(CopyTelemetry)
+                    .GetField("_deviceSchedulers", BindingFlags.NonPublic | BindingFlags.Instance)!
+                    .GetValue(job.Telemetry)!;
+                var slow = schedulers.Single(item => item.DeviceId == devices![1].PhysicalDeviceId);
+                using (await slow.AcquireIoAsync(1, job.Token))
+                {
+                    job.SetPaused(false);
+                    await whileSlowDeviceBlocked(job, effective[0]);
+                }
+            }
             await job.Completion.WaitAsync(TimeSpan.FromSeconds(120));
             return (job, destinations, Cleanup);
         }
