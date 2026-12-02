@@ -38,6 +38,7 @@
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.0" />
     <!-- Explicit stable overrides keep the SDK's transitive dependencies current. -->
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+    <!-- Windows App SDK 2.7.0 Runtime enforces WinML 2.5.96 in Microsoft.WindowsAppSDK.ML.targets; upgrade together. -->
     <PackageReference Include="Microsoft.Windows.AI.MachineLearning" Version="2.5.96" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2957" PrivateAssets="all" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools.MSIX" Version="1.7.261119100" PrivateAssets="all" />
