@@ -82,7 +82,7 @@ public sealed partial class MainWindow
             var count = size.Width == 762 ? 2 : 5;
             for (var index = 0; index < count; index++)
             {
-                var row = new RunningDestinationRow($"{(char)('H' + index)}:\W10UI");
+                var row = new RunningDestinationRow($@"{(char)('H' + index)}:\W10UI");
                 row.Update(new DestinationSnapshot(row.FullPath, index == 0 ? 5UL : 12UL, 100, 5, 152,
                     0, 0, 0, 0, 0, 0, 40.3 * 1024 * 1024, 0, DestinationPhase.Copying, null, "", 0, 0)
                     { BusType = "USB", MediaKind = StorageMediaKind.SolidState }, false);
