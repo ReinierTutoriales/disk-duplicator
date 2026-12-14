@@ -67,6 +67,7 @@ public sealed class IndependentSourceReadTests
 
     [TestMethod]
     [DataRow(2)]
+    [DataRow(3)]
     [DataRow(4)]
     [DataRow(8)]
     public async Task FastDestinationCommitsWhileSlowReaderStillOwnsItsFullPool(int count)
@@ -111,13 +112,16 @@ public sealed class IndependentSourceReadTests
                 Assert.IsFalse(running.Completion.IsCompleted);
                 Assert.IsNull(running.Snapshot()[1].CopyFinishedAt);
                 Assert.ThrowsExactly<IOException>(() => DestinationStateLease.Acquire(roots[1]));
-            }, destinationCount: count);
+            }, destinationCount: count, nvmeDestinations: count == 3);
         if (job is null) return;
         await using (job)
         {
             try
             {
                 Assert.IsTrue(job.Snapshot().All(snapshot => snapshot.Phase == DestinationPhase.Done));
+                var metrics = job.DiagnosticsSnapshot();
+                Assert.AreEqual((long)count * payload.Length, metrics.SourceHashBytes);
+                Assert.AreEqual(metrics.SourceHashBytes, metrics.SourceReadBytes + metrics.CoalescedSourceBytes);
                 var slow = await File.ReadAllBytesAsync(Path.Combine(destinations[1], "Source", "payload.bin"));
                 Assert.IsTrue(payload.AsSpan().SequenceEqual(slow));
             }

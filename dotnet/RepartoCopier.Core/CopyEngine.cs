@@ -436,6 +436,17 @@ public static class CopyEngine
             job.SetIndependentSourceReads(independent);
             if (independent)
             {
+                var nvmeReaders = workers.Where(worker =>
+                    IsParallelReadSource(worker.Device) &&
+                    !worker.Device.SharesPhysicalDevice &&
+                    StorageDeviceIdentity.ProvenDifferentPhysicalDevices(copy.SourceDevice, worker.Device)).ToArray();
+                if (nvmeReaders.Length > 1 && deviceSchedulers.SharedSourceScheduler is null)
+                {
+                    var coordinator = new NvmeReadCoordinator(job.Telemetry);
+                    foreach (var worker in nvmeReaders)
+                        worker.NvmeReads = coordinator;
+                }
+
                 var capacity = IndependentPoolCapacity(workers.Length);
                 foreach (var _ in workers)
                     independentPools.Add(new SharedFanoutBufferPool(capacity, job.Telemetry));
@@ -764,6 +775,7 @@ public static class CopyEngine
         DeviceScheduler? sharedSourceScheduler,
         bool readAhead)
     {
+        var nvmeReads = active.Count == 1 ? active[0].NvmeReads : null;
         using var hasher = Hasher.New();
         DirectIoSourceReader.OverlappedSession? direct = null;
         FileStream? buffered = null;
@@ -866,7 +878,18 @@ public static class CopyEngine
                 reservedReferences,
                 token).ConfigureAwait(false);
             job.Telemetry.RecordBufferWait(Stopwatch.GetElapsedTime(poolStarted));
-            return new PendingSourceBlock(lease, reservedReferences, ReadSourceBlockAsync(lease, offset, token));
+            var read = nvmeReads is null
+                ? ReadSourceBlockAsync(lease, offset, token)
+                : ReadCoalescedAsync(nvmeReads, lease, offset, token);
+            return new PendingSourceBlock(lease, reservedReferences, read);
+        }
+
+        Task<int> ReadCoalescedAsync(NvmeReadCoordinator coordinator, SharedFanoutBufferPool.Lease lease,
+            long offset, CancellationToken token)
+        {
+            var length = (int)Math.Min(readBufferSize, entry.Size - offset);
+            return coordinator.ReadAsync(entry.SourcePath, offset, lease.Memory[..length],
+                () => ReadSourceBlockAsync(lease, offset, token), token);
         }
 
         async Task<int> ReadSourceBlockAsync(SharedFanoutBufferPool.Lease lease, long offset, CancellationToken token)
@@ -2577,6 +2600,7 @@ public static class CopyEngine
         public StorageDeviceInfo Device { get; }
         public DeviceScheduler DeviceScheduler { get; }
         internal AdaptiveControlByteBudget ControlBudget { get; }
+        internal NvmeReadCoordinator? NvmeReads { get; set; }
         public Channel<FanoutMessage> Channel { get; }
         public bool IsActive => Volatile.Read(ref _active) != 0;
         public long PendingPayloadBytes => Interlocked.Read(ref _pendingPayloadBytes);
