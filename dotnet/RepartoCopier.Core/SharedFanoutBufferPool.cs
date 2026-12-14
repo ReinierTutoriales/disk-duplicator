@@ -146,10 +146,8 @@ internal sealed class SharedFanoutBufferPool : IDisposable
         if (TryFindRunLocked(_cursorPage, _pageReferences.Length, pageCount, alignment, out pageIndex) ||
             (_cursorPage > 0 && TryFindRunLocked(0, _pageReferences.Length, pageCount, alignment, out pageIndex)))
         {
-            var pages = _pageReferences.AsSpan(pageIndex, pageCount);
-            if (pages.Contains(true))
-                throw new InvalidOperationException("El allocator FAN-OUT intentó reutilizar una página todavía referenciada.");
-            pages.Fill(true);
+            // TryFindRunLocked already checked this whole range under the same lock.
+            _pageReferences.AsSpan(pageIndex, pageCount).Fill(true);
             _usedPages += pageCount;
             _telemetry?.RecordBufferRent(pageCount * _pageSize, _usedPages * _pageSize, _capacityBytes);
             _cursorPage = (pageIndex + pageCount) % _pageReferences.Length;
@@ -185,15 +183,13 @@ internal sealed class SharedFanoutBufferPool : IDisposable
                 continue;
             }
 
-            var run = 0;
-            while (run < pageCount && !_pageReferences[index + run])
-                run++;
-            if (run == pageCount)
+            var occupied = _pageReferences.AsSpan(index, pageCount).IndexOf(true);
+            if (occupied < 0)
             {
                 pageIndex = index;
                 return true;
             }
-            index += Math.Max(1, run + 1);
+            index += occupied + 1;
         }
 
         pageIndex = -1;

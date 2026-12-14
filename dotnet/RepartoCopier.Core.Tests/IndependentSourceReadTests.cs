@@ -111,13 +111,16 @@ public sealed class IndependentSourceReadTests
     }
 
     [TestMethod]
-    public async Task SingleStreamSourceIsReadOnceWithReadAheadForEveryDestination()
+    [DataRow(2)]
+    [DataRow(3)]
+    public async Task SingleStreamSourceIsReadOnceWithReadAheadForEveryDestination(int count)
     {
         // A USB hard disk: splitting it between readers divides its rate, so one shared reader feeds every
         // destination and keeps the next block in flight. Several blocks plus an unaligned tail.
         var payload = Payload(3 * 8 * 1024 * 1024 + 4096 + 37, 251);
         var (job, destinations, cleanup) = await RunWithSourceAsync(payload,
-            device => device with { MediaKind = StorageMediaKind.Rotational, BusType = "USB", IsNetwork = false });
+            device => device with { PhysicalDeviceNumber = 0, MediaKind = StorageMediaKind.Rotational,
+                BusType = "USB", IsNetwork = false }, destinationCount: count, nvmeDestinations: count == 3);
         if (job is null) return;
         await using (job)
         {
@@ -129,7 +132,7 @@ public sealed class IndependentSourceReadTests
                 Assert.AreEqual(false, job.IndependentSourceReads);
                 Assert.AreEqual((long)payload.Length, job.DiagnosticsSnapshot().SourceReadBytes);
                 Assert.AreEqual((long)payload.Length, job.DiagnosticsSnapshot().SourceHashBytes);
-                Assert.AreEqual(2L * payload.Length, job.DiagnosticsSnapshot().WrittenBytes);
+                Assert.AreEqual((long)count * payload.Length, job.DiagnosticsSnapshot().WrittenBytes);
             }
             finally { cleanup(); }
         }
@@ -175,7 +178,8 @@ public sealed class IndependentSourceReadTests
     // because the CI runner has no mixed physical disk array.
     private static async Task<(CopyJob? Job, string[] Destinations, Action Cleanup)> RunWithSourceAsync(
         byte[] payload, Func<StorageDeviceInfo, StorageDeviceInfo> classify, Action<string>? afterPreflight = null,
-        Func<CopyJob, string[], Task>? whileSlowDeviceBlocked = null, int destinationCount = 2)
+        Func<CopyJob, string[], Task>? whileSlowDeviceBlocked = null, int destinationCount = 2,
+        bool nvmeDestinations = false)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -202,12 +206,12 @@ public sealed class IndependentSourceReadTests
             var progress = effective.Select(path => new DestinationProgress(path, (ulong)payload.Length, 1)).ToArray();
             job = new CopyJob(progress);
             StorageDeviceInfo[]? devices = null;
-            if (whileSlowDeviceBlocked is not null)
+            if (whileSlowDeviceBlocked is not null || nvmeDestinations)
             {
                 devices = (StorageDeviceInfo[])prepared.GetType().GetProperty("DestinationDevices")!.GetValue(prepared)!;
                 for (int i = 0; i < devices.Length; i++)
                 {
-                    var (bus, media) = (i % 4) switch
+                    var (bus, media) = (nvmeDestinations ? 0 : i % 4) switch
                     {
                         0 => ("NVMe", StorageMediaKind.SolidState),
                         1 => ("USB", StorageMediaKind.Rotational),
@@ -220,8 +224,9 @@ public sealed class IndependentSourceReadTests
                         SharesPhysicalDevice = false, IsNetwork = false,
                     };
                 }
-                job.SetPaused(true);
             }
+            if (whileSlowDeviceBlocked is not null)
+                job.SetPaused(true);
             var run = (Task)typeof(CopyEngine).GetMethod("RunAsync", BindingFlags.NonPublic | BindingFlags.Static)!
                 .Invoke(null, [prepared, progress, new CopyOptions(), job])!;
             job.Attach(run);
