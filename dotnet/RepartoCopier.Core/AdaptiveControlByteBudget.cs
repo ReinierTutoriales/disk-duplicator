@@ -42,10 +42,16 @@ internal sealed class AdaptiveControlByteBudget
     // reading it (GC.GetGCMemoryInfo) allocated on every Begin/End.
     internal const long SystemFloorBytes = 1024 * 1024;
 
-    internal static AdaptiveControlByteBudget CreateForSystem() =>
-        new(usedBytes => usedBytes + EstimatedDeliveryBytes <= SystemFloorBytes
-            ? SystemFloorBytes
-            : Math.Max(SystemFloorBytes, MemoryPressureCapacity.GetSafeTotalBytes(usedBytes, EstimatedDeliveryBytes)));
+    internal static AdaptiveControlByteBudget CreateForSystem(int readers = 1)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(readers);
+        // Divide the existing job floor among independent queues, preserving progress
+        // for each reader even when another queue fills under memory pressure.
+        var floor = Math.Max(EstimatedDeliveryBytes, SystemFloorBytes / readers);
+        return new(usedBytes => usedBytes + EstimatedDeliveryBytes <= floor
+            ? floor
+            : Math.Max(floor, MemoryPressureCapacity.GetSafeTotalBytes(usedBytes, EstimatedDeliveryBytes)));
+    }
 
     internal ValueTask AcquireAsync(int bytes, CancellationToken token)
     {
