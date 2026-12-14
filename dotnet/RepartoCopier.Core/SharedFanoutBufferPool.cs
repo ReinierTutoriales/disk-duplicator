@@ -5,7 +5,7 @@ namespace RepartoCopier.Core;
 /// <summary>
 /// Fixed contiguous FAN-OUT data pool modeled after ExtremeCopy's CXCFileDataBuffer:
 /// one long-lived pinned chunk, page-granular suballocation, and one reference count
-/// per page so memory is reusable only after every destination releases it.
+/// per contiguous lease so memory is reusable only after every destination releases it.
 /// </summary>
 internal sealed class SharedFanoutBufferPool : IDisposable
 {
@@ -14,7 +14,7 @@ internal sealed class SharedFanoutBufferPool : IDisposable
 
     private readonly object _gate = new();
     private byte[]? _buffer;
-    private readonly ushort[] _pageReferences;
+    private readonly bool[] _pageReferences;
     private readonly int _baseOffset;
     private readonly int _pageSize;
     private readonly int _capacityBytes;
@@ -25,7 +25,7 @@ internal sealed class SharedFanoutBufferPool : IDisposable
     private bool _virtualLocked;
     private bool _workingSetRaised;
     private static readonly object WorkingSetGate = new();
-    private TaskCompletionSource _spaceAvailable = NewSignal();
+    private TaskCompletionSource? _spaceAvailable;
 
     internal SharedFanoutBufferPool(int capacityBytes = DefaultCapacityBytes, CopyTelemetry? telemetry = null)
     {
@@ -47,7 +47,7 @@ internal sealed class SharedFanoutBufferPool : IDisposable
         var mask = MaxSupportedAlignment - 1L;
         var aligned = (raw + mask) & ~mask;
         _baseOffset = checked((int)(aligned - raw));
-        _pageReferences = new ushort[_capacityBytes / _pageSize];
+        _pageReferences = new bool[_capacityBytes / _pageSize];
 
         if (OperatingSystem.IsWindows())
         {
@@ -118,7 +118,7 @@ internal sealed class SharedFanoutBufferPool : IDisposable
             lock (_gate)
             {
                 ThrowIfDisposed();
-                if (TryAllocateLocked(pageCount, alignment, checked((ushort)references), out var pageIndex))
+                if (TryAllocateLocked(pageCount, alignment, out var pageIndex))
                 {
                     var storage = _buffer ?? throw new ObjectDisposedException(nameof(SharedFanoutBufferPool));
                     var offset = checked(_baseOffset + pageIndex * _pageSize);
@@ -126,7 +126,7 @@ internal sealed class SharedFanoutBufferPool : IDisposable
                     var buffer = SourceBufferLease.BorrowPinned(storage, offset, requestedBytes, pointer);
                     return new Lease(this, buffer, pageIndex, pageCount, references);
                 }
-                wait = _spaceAvailable.Task;
+                wait = (_spaceAvailable ??= NewSignal()).Task;
             }
             await wait.WaitAsync(token).ConfigureAwait(false);
         }
@@ -135,7 +135,6 @@ internal sealed class SharedFanoutBufferPool : IDisposable
     private bool TryAllocateLocked(
         int pageCount,
         int alignment,
-        ushort references,
         out int pageIndex)
     {
         if (pageCount > _pageReferences.Length - _usedPages)
@@ -147,12 +146,8 @@ internal sealed class SharedFanoutBufferPool : IDisposable
         if (TryFindRunLocked(_cursorPage, _pageReferences.Length, pageCount, alignment, out pageIndex) ||
             (_cursorPage > 0 && TryFindRunLocked(0, _pageReferences.Length, pageCount, alignment, out pageIndex)))
         {
-            for (var page = pageIndex; page < pageIndex + pageCount; page++)
-            {
-                if (_pageReferences[page] != 0)
-                    throw new InvalidOperationException("El allocator FAN-OUT intentó reutilizar una página todavía referenciada.");
-                _pageReferences[page] = references;
-            }
+            // TryFindRunLocked already checked this whole range under the same lock.
+            _pageReferences.AsSpan(pageIndex, pageCount).Fill(true);
             _usedPages += pageCount;
             _telemetry?.RecordBufferRent(pageCount * _pageSize, _usedPages * _pageSize, _capacityBytes);
             _cursorPage = (pageIndex + pageCount) % _pageReferences.Length;
@@ -174,7 +169,7 @@ internal sealed class SharedFanoutBufferPool : IDisposable
         var index = begin;
         while (index + pageCount <= end)
         {
-            while (index < end && _pageReferences[index] != 0)
+            while (index < end && _pageReferences[index])
                 index++;
             if (index + pageCount > end)
                 break;
@@ -188,15 +183,13 @@ internal sealed class SharedFanoutBufferPool : IDisposable
                 continue;
             }
 
-            var run = 0;
-            while (run < pageCount && _pageReferences[index + run] == 0)
-                run++;
-            if (run == pageCount)
+            var occupied = _pageReferences.AsSpan(index, pageCount).IndexOf(true);
+            if (occupied < 0)
             {
                 pageIndex = index;
                 return true;
             }
-            index += Math.Max(1, run + 1);
+            index += occupied + 1;
         }
 
         pageIndex = -1;
@@ -209,30 +202,14 @@ internal sealed class SharedFanoutBufferPool : IDisposable
         lock (_gate)
         {
             ThrowIfDisposed();
-            var releasedAny = false;
-            for (var page = pageIndex; page < pageIndex + pageCount; page++)
-            {
-                var current = _pageReferences[page];
-                if (current == 0)
-                    throw new InvalidOperationException("Se intentó liberar una página FAN-OUT sin referencias.");
-                current--;
-                _pageReferences[page] = current;
-                if (current == 0)
-                {
-                    _usedPages--;
-                    releasedAny = true;
-                }
-            }
-
-            if (_usedPages < 0)
-                throw new InvalidOperationException("La contabilidad del pool FAN-OUT quedó negativa.");
-
-            if (releasedAny)
-            {
-                _telemetry?.RecordBufferRelease(pageCount * _pageSize);
-                signal = _spaceAvailable;
-                _spaceAvailable = NewSignal();
-            }
+            var pages = _pageReferences.AsSpan(pageIndex, pageCount);
+            if (pages.Contains(false) || _usedPages < pageCount)
+                throw new InvalidOperationException("Se intentó liberar una página FAN-OUT sin referencias.");
+            pages.Clear();
+            _usedPages -= pageCount;
+            _telemetry?.RecordBufferRelease(pageCount * _pageSize);
+            signal = _spaceAvailable;
+            _spaceAvailable = null;
         }
         signal?.TrySetResult();
     }
@@ -260,10 +237,10 @@ internal sealed class SharedFanoutBufferPool : IDisposable
             // Let GC reclaim the pinned storage even while the pool stays alive.
             _buffer = null;
             signal = _spaceAvailable;
-            _spaceAvailable = NewSignal();
+            _spaceAvailable = null;
         }
 
-        signal.TrySetException(new ObjectDisposedException(nameof(SharedFanoutBufferPool)));
+        signal?.TrySetException(new ObjectDisposedException(nameof(SharedFanoutBufferPool)));
         if (_virtualLocked && OperatingSystem.IsWindows())
         {
             var pointer = Marshal.UnsafeAddrOfPinnedArrayElement(storage!, _baseOffset);
@@ -312,11 +289,14 @@ internal sealed class SharedFanoutBufferPool : IDisposable
             if (remaining < 0)
                 throw new InvalidOperationException("La página FAN-OUT fue liberada más veces que sus referencias asignadas.");
 
+            // Every recipient owns the entire range. Only the last one touches the pool,
+            // so an earlier release cannot race with detaching the owner.
+            if (remaining != 0)
+                return false;
+
             var owner = Volatile.Read(ref _owner)
                 ?? throw new ObjectDisposedException(nameof(Lease));
             owner.ReleasePages(_pageIndex, _pageCount);
-            if (remaining != 0)
-                return false;
 
             Interlocked.Exchange(ref _buffer, null)?.Dispose();
             Interlocked.Exchange(ref _owner, null);
