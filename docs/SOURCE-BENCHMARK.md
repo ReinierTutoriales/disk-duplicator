@@ -8,6 +8,14 @@ Base: motor de lectores independientes integrado en `main` por PR #17; activado 
 
 Cada lector abre el mismo archivo con la ruta Direct I/O del motor cuando el volumen permite la alineación; si no, usa el mismo modo buffered secuencial. Lee bloques de 8 MiB, hashea con BLAKE3 en serie con su lectura y repite el archivo completo hasta cubrir el tiempo solicitado. No interviene un escritor ni VERIFY. El último pase puede prolongar el tiempo real más allá de `--seconds`. El resultado indica bytes Direct por lector para distinguir la ruta efectivamente usada, tiempos de lectura y hash, velocidad por lector y agregada, CPU del proceso normalizada entre todos los procesadores lógicos y SHA de compilación. No se infiere de ahí el rendimiento de COPY.
 
+## Referencia física de COPY
+
+El [PR #19](https://github.com/ReinierTutoriales/disk-duplicator/pull/19) registra cinco ISO de 28,24 GiB en total. De HDD USB a tres NVMe, la lectura por turnos tardó 14:02 (unos 35 MB/s por destino). Con lectura compartida y anticipada tardó 4:26 (112 MB/s por destino y el HDD leyendo el 99,97 % del tiempo). Con origen NVMe y destinos mixtos, los NVMe terminaron en unos 30 s mientras el USB seguía copiando.
+
+Para detectar regresiones en esas rutas, comprobar una sola lectura y un solo cálculo BLAKE3 en el primer caso y la finalización de cada destino rápido mientras el lento sigue ocupado en el segundo. Los tiempos corresponden al equipo de aquella prueba. Comparar tiempos solo en condiciones equivalentes.
+
+## Medición externa y comparación
+
 Para una referencia externa, `tools/bench-diskspd.ps1` usa exclusivamente archivos normales. Ejemplo de lectura (no modifica el ISO):
 
 ```powershell
