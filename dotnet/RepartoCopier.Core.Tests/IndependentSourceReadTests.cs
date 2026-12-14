@@ -67,6 +67,7 @@ public sealed class IndependentSourceReadTests
 
     [TestMethod]
     [DataRow(2)]
+    [DataRow(3)]
     [DataRow(4)]
     [DataRow(8)]
     public async Task FastDestinationCommitsWhileSlowReaderStillOwnsItsFullPool(int count)
@@ -79,30 +80,48 @@ public sealed class IndependentSourceReadTests
         var (job, destinations, cleanup) = await RunWithSourceAsync(payload,
             device => device with { PhysicalDeviceNumber = 0, MediaKind = StorageMediaKind.SolidState,
                 BusType = "NVMe", IsNetwork = false },
-            whileSlowDeviceBlocked: async (running, roots) =>
+            whileSlowDeviceBlocked: async (running, roots, internalDisk) =>
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
-                while (running.Snapshot().Where((_, index) => index != 1).Any(item => item.Phase != DestinationPhase.Done))
+                async Task CheckFinishedAsync(int slot)
                 {
-                    Assert.IsFalse(running.Completion.IsCompleted, "Job ended before the fast destination finished.");
-                    await Task.Delay(25, timeout.Token);
+                    while (running.Snapshot()[slot].Phase != DestinationPhase.Done)
+                    {
+                        Assert.IsFalse(running.Completion.IsCompleted, "Job ended before the fast destination finished.");
+                        await Task.Delay(25, timeout.Token);
+                    }
+
+                    // Done must allow a new job to own this destination while the USB stays busy.
+                    using var reopened = DestinationStateLease.Acquire(roots[slot]);
+                    var bytes = await File.ReadAllBytesAsync(Path.Combine(roots[slot], "payload.bin"));
+                    Assert.IsTrue(payload.AsSpan().SequenceEqual(bytes));
                 }
+
+                await CheckFinishedAsync(0);
+                if (internalDisk is not null)
+                {
+                    await CheckFinishedAsync(2);
+                    Assert.IsNull(running.Snapshot()[3].CopyFinishedAt);
+                    Assert.ThrowsExactly<IOException>(() => DestinationStateLease.Acquire(roots[3]));
+                    internalDisk.Dispose();
+                }
+                for (var slot = internalDisk is null ? 2 : 3; slot < count; slot++)
+                    await CheckFinishedAsync(slot);
 
                 Assert.AreEqual(true, running.IndependentSourceReads);
                 Assert.IsFalse(running.Completion.IsCompleted);
                 Assert.IsNull(running.Snapshot()[1].CopyFinishedAt);
-                foreach (var root in roots.Where((_, index) => index != 1))
-                {
-                    var fast = await File.ReadAllBytesAsync(Path.Combine(root, "payload.bin"));
-                    Assert.IsTrue(payload.AsSpan().SequenceEqual(fast));
-                }
-            }, destinationCount: count);
+                Assert.ThrowsExactly<IOException>(() => DestinationStateLease.Acquire(roots[1]));
+            }, destinationCount: count, nvmeDestinations: count == 3);
         if (job is null) return;
         await using (job)
         {
             try
             {
                 Assert.IsTrue(job.Snapshot().All(snapshot => snapshot.Phase == DestinationPhase.Done));
+                var metrics = job.DiagnosticsSnapshot();
+                Assert.AreEqual((long)count * payload.Length, metrics.SourceHashBytes);
+                Assert.AreEqual(metrics.SourceHashBytes, metrics.SourceReadBytes + metrics.CoalescedSourceBytes);
                 var slow = await File.ReadAllBytesAsync(Path.Combine(destinations[1], "Source", "payload.bin"));
                 Assert.IsTrue(payload.AsSpan().SequenceEqual(slow));
             }
@@ -178,7 +197,7 @@ public sealed class IndependentSourceReadTests
     // because the CI runner has no mixed physical disk array.
     private static async Task<(CopyJob? Job, string[] Destinations, Action Cleanup)> RunWithSourceAsync(
         byte[] payload, Func<StorageDeviceInfo, StorageDeviceInfo> classify, Action<string>? afterPreflight = null,
-        Func<CopyJob, string[], Task>? whileSlowDeviceBlocked = null, int destinationCount = 2,
+        Func<CopyJob, string[], DeviceScheduler.IoLease?, Task>? whileSlowDeviceBlocked = null, int destinationCount = 2,
         bool nvmeDestinations = false)
     {
         if (!OperatingSystem.IsWindows())
@@ -239,8 +258,13 @@ public sealed class IndependentSourceReadTests
                 var slow = schedulers.Single(item => item.DeviceId == devices![1].PhysicalDeviceId);
                 using (await slow.AcquireIoAsync(1, job.Token))
                 {
+                    // In the four-drive scenario hold both HDDs, then resume SATA before USB.
+                    using var internalDisk = destinationCount == 4
+                        ? await schedulers.Single(item => item.DeviceId == devices![3].PhysicalDeviceId)
+                            .AcquireIoAsync(1, job.Token)
+                        : null;
                     job.SetPaused(false);
-                    await whileSlowDeviceBlocked(job, effective);
+                    await whileSlowDeviceBlocked(job, effective, internalDisk);
                 }
             }
             await job.Completion.WaitAsync(TimeSpan.FromSeconds(120));

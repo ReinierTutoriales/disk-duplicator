@@ -393,14 +393,11 @@ public static class CopyEngine
         DestinationWorker[] workers = [];
         SharedFanoutBufferPool? bufferPool = null;
         var independentPools = new List<SharedFanoutBufferPool>();
-        var controlBudget = AdaptiveControlByteBudget.CreateForSystem();
         using var deviceSchedulers = DeviceSchedulerMap.Create(copy.SourceDevice, copy.DestinationDevices);
         job.Telemetry.AttachDeviceSchedulers(deviceSchedulers.Schedulers);
         var independent = UseIndependentSourceReads(options, copy.SourceDevice, copy.DestinationRoots.Length);
-        // The shared reader keeps the next block in flight while the current one is hashed and handed out, so
-        // the source never idles between requests. That includes an NVMe source with one destination (or more
-        // than 16), which otherwise waited for every BLAKE3 hash before asking for the next block.
-        var sourceReadAhead = !independent;
+        // An independent reader must not queue behind another disk's Begin/End deliveries.
+        var sharedControl = independent ? null : AdaptiveControlByteBudget.CreateForSystem();
         // Set when the source itself proved different between reads (content, size, date or tree). Then no
         // destination is a faithful copy, including one that already finished.
         var sourceChanged = false;
@@ -423,7 +420,7 @@ public static class CopyEngine
                     progress[index],
                     copy.DestinationDevices[index],
                     deviceSchedulers.For(copy.DestinationDevices[index]),
-                    controlBudget))
+                    sharedControl ?? AdaptiveControlByteBudget.CreateForSystem(copy.DestinationRoots.Length)))
                 .ToArray();
             foreach (var worker in workers)
             {
@@ -439,6 +436,17 @@ public static class CopyEngine
             job.SetIndependentSourceReads(independent);
             if (independent)
             {
+                var nvmeReaders = workers.Where(worker =>
+                    IsParallelReadSource(worker.Device) &&
+                    !worker.Device.SharesPhysicalDevice &&
+                    StorageDeviceIdentity.ProvenDifferentPhysicalDevices(copy.SourceDevice, worker.Device)).ToArray();
+                if (nvmeReaders.Length > 1 && deviceSchedulers.SharedSourceScheduler is null)
+                {
+                    var coordinator = new NvmeReadCoordinator(job.Telemetry);
+                    foreach (var worker in nvmeReaders)
+                        worker.NvmeReads = coordinator;
+                }
+
                 var capacity = IndependentPoolCapacity(workers.Length);
                 foreach (var _ in workers)
                     independentPools.Add(new SharedFanoutBufferPool(capacity, job.Telemetry));
@@ -446,7 +454,8 @@ public static class CopyEngine
             else
                 bufferPool = new SharedFanoutBufferPool(checked((int)SharedFanoutPoolBytes), job.Telemetry);
             var writerTasks = workers
-                .Select(worker => WriterLoopAsync(worker, options, job))
+                .Select(worker => WriterLoopAsync(worker, options, job, copy.StateLeases[worker.Slot],
+                    independent ? independentPools[worker.Slot] : null))
                 .ToArray();
             stallWatchdogStop = CancellationTokenSource.CreateLinkedTokenSource(token);
             _ = WatchStalledDestinationsAsync(workers, stallWatchdogStop.Token);
@@ -468,7 +477,9 @@ public static class CopyEngine
                         {
                             await ProducerLoopAsync(copy, [worker], progress, skipMasks, expectedHashes, job,
                                 independentPools[index], deviceSchedulers.SharedSourceScheduler, options.KeepGoing,
-                                readAhead: false).ConfigureAwait(false);
+                                // Overlap one read with hashing on separate disks. A shared physical
+                                // source keeps its existing scheduling with the destination writer.
+                                readAhead: deviceSchedulers.SharedSourceScheduler is null).ConfigureAwait(false);
                         }
                         catch (Exception ex) when (ex is not OperationCanceledException)
                         {
@@ -491,7 +502,7 @@ public static class CopyEngine
                 {
                     await ProducerLoopAsync(copy, workers, progress, skipMasks, null, job,
                         bufferPool!, deviceSchedulers.SharedSourceScheduler, options.KeepGoing,
-                        sourceReadAhead).ConfigureAwait(false);
+                        readAhead: true).ConfigureAwait(false);
                 }
 
                 if (copy.SourceScan is not null)
@@ -764,13 +775,16 @@ public static class CopyEngine
         DeviceScheduler? sharedSourceScheduler,
         bool readAhead)
     {
+        var nvmeReads = active.Count == 1 ? active[0].NvmeReads : null;
         using var hasher = Hasher.New();
         DirectIoSourceReader.OverlappedSession? direct = null;
         FileStream? buffered = null;
         // At most one source read is ever in flight. With readAhead the next block is requested as soon as the
         // current read completes and overlaps its hashing and delivery. Renting its buffer runs in the
         // background: with a full pool the block already in memory is still delivered instead of waiting.
-        using var readAheadCancel = readAhead ? CancellationTokenSource.CreateLinkedTokenSource(job.Token) : null;
+        using var readAheadCancel = readAhead && entry.Size > readBufferSize
+            ? CancellationTokenSource.CreateLinkedTokenSource(job.Token)
+            : null;
         Task<PendingSourceBlock>? next = null;
         try
         {
@@ -864,7 +878,18 @@ public static class CopyEngine
                 reservedReferences,
                 token).ConfigureAwait(false);
             job.Telemetry.RecordBufferWait(Stopwatch.GetElapsedTime(poolStarted));
-            return new PendingSourceBlock(lease, reservedReferences, ReadSourceBlockAsync(lease, offset, token));
+            var read = nvmeReads is null
+                ? ReadSourceBlockAsync(lease, offset, token)
+                : ReadCoalescedAsync(nvmeReads, lease, offset, token);
+            return new PendingSourceBlock(lease, reservedReferences, read);
+        }
+
+        Task<int> ReadCoalescedAsync(NvmeReadCoordinator coordinator, SharedFanoutBufferPool.Lease lease,
+            long offset, CancellationToken token)
+        {
+            var length = (int)Math.Min(readBufferSize, entry.Size - offset);
+            return coordinator.ReadAsync(entry.SourcePath, offset, lease.Memory[..length],
+                () => ReadSourceBlockAsync(lease, offset, token), token);
         }
 
         async Task<int> ReadSourceBlockAsync(SharedFanoutBufferPool.Lease lease, long offset, CancellationToken token)
@@ -1068,7 +1093,9 @@ public static class CopyEngine
     private static async Task WriterLoopAsync(
         DestinationWorker worker,
         CopyOptions options,
-        CopyJob job)
+        CopyJob job,
+        DestinationStateLease stateLease,
+        SharedFanoutBufferPool? independentPool)
     {
         CurrentFile? current = null;
         var skippingFailedFile = false;
@@ -1197,9 +1224,16 @@ public static class CopyEngine
             // of when the slowest destination finishes.
             if (current is null && !job.Token.IsCancellationRequested && worker.IsActive)
             {
+                // A normally drained channel has no producer or outstanding writes left.
+                // Close recovery before unlocking the destination or publishing Done.
+                recovery.Dispose();
+                independentPool?.Dispose();
                 worker.Progress.MarkCopyFinished();
                 if (!options.Verify && worker.Progress.Snapshot().CopyFinishedAt is not null)
+                {
+                    stateLease.Dispose();
                     worker.Progress.SetPhase(DestinationPhase.Done);
+                }
             }
         }
         catch (OperationCanceledException)
@@ -2566,6 +2600,7 @@ public static class CopyEngine
         public StorageDeviceInfo Device { get; }
         public DeviceScheduler DeviceScheduler { get; }
         internal AdaptiveControlByteBudget ControlBudget { get; }
+        internal NvmeReadCoordinator? NvmeReads { get; set; }
         public Channel<FanoutMessage> Channel { get; }
         public bool IsActive => Volatile.Read(ref _active) != 0;
         public long PendingPayloadBytes => Interlocked.Read(ref _pendingPayloadBytes);
