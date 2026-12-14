@@ -60,6 +60,7 @@ public sealed record CopyDiagnosticsSnapshot(
         VerifyCrc32CBytes);
     public double SourceReadWallClockBytesPerSecond => Rate(SourceReadBytes, CopyPhaseElapsed);
     public double FanoutLogicalWriteWallClockBytesPerSecond => Rate(WrittenBytes, CopyPhaseElapsed);
+    public long PeakCombinedBufferedBytes { get; init; }
     public double SustainedWrite5sBytesPerSecond { get; init; }
     public double SustainedWrite10sBytesPerSecond { get; init; }
     public double SourceRead5sBytesPerSecond { get; init; }
@@ -121,6 +122,7 @@ internal sealed class CopyTelemetry
     private long _verifyReadBytes, _verifyReadTicks;
     private long _verifyCrc32CBytes, _verifyCrc32CTicks;
     private int _currentTransferBytes, _minimumTransferBytes = int.MaxValue, _maximumTransferBytes;
+    private long _combinedBufferedBytes, _peakCombinedBufferedBytes;
     private long _peakBufferedBytes, _maxObservedBufferTargetBytes;
     private long _copyPhaseTicks, _verifyPhaseTicks;
 
@@ -205,8 +207,11 @@ internal sealed class CopyTelemetry
     internal void RecordCopyPhase(TimeSpan elapsed) => AddTicks(ref _copyPhaseTicks, elapsed);
     internal void RecordVerifyPhase(TimeSpan elapsed) => AddTicks(ref _verifyPhaseTicks, elapsed);
 
-    internal void ObserveBuffer(long usedBytes, long targetBytes)
+    internal void RecordBufferRelease(int bytes) => Interlocked.Add(ref _combinedBufferedBytes, -bytes);
+
+    internal void RecordBufferRent(int bytes, long usedBytes, long targetBytes)
     {
+        UpdateMax(ref _peakCombinedBufferedBytes, Interlocked.Add(ref _combinedBufferedBytes, bytes));
         UpdateMax(ref _peakBufferedBytes, usedBytes);
         UpdateMax(ref _maxObservedBufferTargetBytes, targetBytes);
     }
@@ -246,6 +251,7 @@ internal sealed class CopyTelemetry
             SourceRead10sBytesPerSecond = sourceSustained.TenSecondsBytesPerSecond,
             VerifyLogical5sBytesPerSecond = verifySustained.FiveSecondsBytesPerSecond,
             VerifyLogical10sBytesPerSecond = verifySustained.TenSecondsBytesPerSecond,
+            PeakCombinedBufferedBytes = Interlocked.Read(ref _peakCombinedBufferedBytes),
             DeviceSchedulers = devices,
             DirectSourceReadBytes = Interlocked.Read(ref _directSourceReadBytes),
             DirectSourceReadOperations = Interlocked.Read(ref _directSourceReadOperations),
