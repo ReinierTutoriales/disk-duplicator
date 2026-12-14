@@ -1547,9 +1547,26 @@ public static class CopyEngine
         if (current.PendingWrites.Count == 0)
             return null;
 
-        var pending = current.PendingWrites.ToArray();
-        current.PendingWrites.Clear();
-        var results = await Task.WhenAll(pending).ConfigureAwait(false);
+        PendingWriteResult[] results;
+        if (current.PendingWrites.Count == 1)
+        {
+            // The normal one-operation window needs no task array or WhenAll on success.
+            var write = current.PendingWrites[0];
+            current.PendingWrites.Clear();
+            var result = await write.ConfigureAwait(false);
+            if (result.Status == PendingWriteStatus.Success)
+            {
+                current.ClearDirectFallbackRequest();
+                return null;
+            }
+            results = [result];
+        }
+        else
+        {
+            var pending = current.PendingWrites.ToArray();
+            current.PendingWrites.Clear();
+            results = await Task.WhenAll(pending).ConfigureAwait(false);
+        }
 
         var failure = results.FirstOrDefault(result => result.Status == PendingWriteStatus.Failed);
         if (failure is not null)
