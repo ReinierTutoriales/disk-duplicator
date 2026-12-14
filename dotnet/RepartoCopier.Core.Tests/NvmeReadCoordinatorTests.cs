@@ -7,6 +7,67 @@ namespace RepartoCopier.Core.Tests;
 public sealed class NvmeReadCoordinatorTests
 {
     [TestMethod]
+    public async Task LateReaderReusesCompleteTailOnlyUntilPagesAreReturned()
+    {
+        var telemetry = new CopyTelemetry();
+        var coordinator = new NvmeReadCoordinator(telemetry);
+        var page = Environment.SystemPageSize;
+        using var pool = new SharedFanoutBufferPool(page, telemetry);
+        using var lease = await pool.RentAsync(page, page, 1, CancellationToken.None);
+        var length = page - 37;
+        var target = new byte[length];
+        var reads = 0;
+        Task<int> Read(Memory<byte> buffer)
+        {
+            reads++;
+            buffer.Span.Fill((byte)reads);
+            return Task.FromResult(buffer.Length);
+        }
+
+        var data = lease.Memory[..length];
+        await coordinator.ReadAsync("a", page, data, () => Read(data), CancellationToken.None, lease);
+        await coordinator.ReadAsync("a", page, target, () => Read(target), CancellationToken.None);
+        Assert.AreEqual(1, reads);
+        Assert.IsTrue(target.All(value => value == 1));
+        Assert.AreEqual((long)length, telemetry.Snapshot().ResidentSourceBytes);
+        Assert.AreEqual((long)length, telemetry.Snapshot().CoalescedSourceBytes);
+
+        Assert.IsTrue(lease.ReleaseReference());
+        Assert.AreEqual(0, pool.UsedBytes);
+        using var recycled = await pool.RentAsync(page, page, 1, CancellationToken.None);
+        recycled.Memory.Span.Fill(99);
+        await coordinator.ReadAsync("a", page, target, () => Read(target), CancellationToken.None);
+        Assert.AreEqual(2, reads);
+        Assert.IsTrue(target.All(value => value == 2));
+    }
+
+    [TestMethod]
+    public async Task ConcurrentReturnCannotExposeRecycledBytes()
+    {
+        var coordinator = new NvmeReadCoordinator(new CopyTelemetry());
+        var page = Environment.SystemPageSize;
+        using var pool = new SharedFanoutBufferPool(page);
+        for (var round = 0; round < 128; round++)
+        {
+            using var lease = await pool.RentAsync(page, page, 1, CancellationToken.None);
+            lease.Memory.Span.Fill(42);
+            await coordinator.ReadAsync("a", 0, lease.Memory, () => Task.FromResult(page),
+                CancellationToken.None, lease);
+            var target = new byte[page];
+            var reader = Task.Run(() => coordinator.ReadAsync("a", 0, target, () =>
+            {
+                Array.Fill(target, (byte)42);
+                return Task.FromResult(page);
+            }, CancellationToken.None));
+            lease.ReleaseReference();
+            using var replacement = await pool.RentAsync(page, page, 1, CancellationToken.None);
+            replacement.Memory.Span.Fill(99);
+            await reader.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.IsTrue(target.All(value => value == 42));
+        }
+    }
+
+    [TestMethod]
     public async Task FourMatchingRequestsUseOneReadAndLateReadersProceedIndependently()
     {
         var telemetry = new CopyTelemetry();
