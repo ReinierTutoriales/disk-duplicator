@@ -18,6 +18,7 @@ internal sealed class SharedFanoutBufferPool : IDisposable
     private readonly int _baseOffset;
     private readonly int _pageSize;
     private readonly int _capacityBytes;
+    private readonly CopyTelemetry? _telemetry;
     private int _cursorPage;
     private int _usedPages;
     private bool _disposed;
@@ -26,13 +27,14 @@ internal sealed class SharedFanoutBufferPool : IDisposable
     private static readonly object WorkingSetGate = new();
     private TaskCompletionSource _spaceAvailable = NewSignal();
 
-    internal SharedFanoutBufferPool(int capacityBytes = DefaultCapacityBytes)
+    internal SharedFanoutBufferPool(int capacityBytes = DefaultCapacityBytes, CopyTelemetry? telemetry = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacityBytes);
         _pageSize = Math.Max(4096, Environment.SystemPageSize);
         if ((_pageSize & (_pageSize - 1)) != 0)
             throw new PlatformNotSupportedException("El tamaño de página del sistema debe ser potencia de dos.");
 
+        _telemetry = telemetry;
         _capacityBytes = AlignDown(capacityBytes, _pageSize);
         if (_capacityBytes < _pageSize)
             throw new ArgumentOutOfRangeException(nameof(capacityBytes));
@@ -152,6 +154,7 @@ internal sealed class SharedFanoutBufferPool : IDisposable
                 _pageReferences[page] = references;
             }
             _usedPages += pageCount;
+            _telemetry?.RecordBufferRent(pageCount * _pageSize, _usedPages * _pageSize, _capacityBytes);
             _cursorPage = (pageIndex + pageCount) % _pageReferences.Length;
             return true;
         }
@@ -226,6 +229,7 @@ internal sealed class SharedFanoutBufferPool : IDisposable
 
             if (releasedAny)
             {
+                _telemetry?.RecordBufferRelease(pageCount * _pageSize);
                 signal = _spaceAvailable;
                 _spaceAvailable = NewSignal();
             }
