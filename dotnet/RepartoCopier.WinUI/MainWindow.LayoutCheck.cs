@@ -49,7 +49,7 @@ public sealed partial class MainWindow
         foreach (var drive in new[] { "D", "F", "G", "I", "J" }) _destinations.Add(new DestinationRow($"{drive}:\\ISOS"));
         foreach (var theme in new[] { ElementTheme.Light, ElementTheme.Dark })
         foreach (var size in new[] { new SizeInt32(540, 320), new SizeInt32(639, 320), new SizeInt32(640, 320),
-            new SizeInt32(641, 320), new SizeInt32(760, 540), new SizeInt32(1200, 720) })
+            new SizeInt32(641, 320), new SizeInt32(760, 540), new SizeInt32(762, 573), new SizeInt32(1200, 720) })
         {
             Root.RequestedTheme = theme;
             ResizeForCurrentDpi(size);
@@ -78,8 +78,16 @@ public sealed partial class MainWindow
             report.Add($"Preparation {theme} {size.Width}×{size.Height} DIP: actions and expanded options reachable; labels fit.");
             ShowRunningView();
             RunningDestinationScroll.Visibility = Visibility.Visible;
-            foreach (var drive in new[] { "D", "F", "G", "I", "J" })
-                if (_runningDestinations.Count < 5) _runningDestinations.Add(new RunningDestinationRow($"{drive}:\\ISOS"));
+            _runningDestinations.Clear();
+            var count = size.Width == 762 ? 2 : 5;
+            for (var index = 0; index < count; index++)
+            {
+                var row = new RunningDestinationRow($"{(char)('H' + index)}:\W10UI");
+                row.Update(new DestinationSnapshot(row.FullPath, index == 0 ? 5UL : 12UL, 100, 5, 152,
+                    0, 0, 0, 0, 0, 0, 40.3 * 1024 * 1024, 0, DestinationPhase.Copying, null, "", 0, 0)
+                    { BusType = "USB", MediaKind = StorageMediaKind.SolidState }, false);
+                _runningDestinations.Add(row);
+            }
             CurrentFileText.Text = new string('x', 220) + ".iso";
             CurrentPathText.Text = @"H:\Una carpeta con nombres largos\ISOS";
             OverallDetailText.Text = "Comparación: 112,95 GiB de 112,95 GiB · lectura conjunta";
@@ -90,7 +98,8 @@ public sealed partial class MainWindow
             await SettleLayoutAsync();
             foreach (var control in new FrameworkElement[] { ShutdownCheck, PauseButton, CancelButton, NewCopyButton,
                 ResultDetailsButton, SpeedMetricText, RemainingMetricText, FilesMetricText }) await CheckReachableAsync(control);
-            report.Add($"Running {theme} {size.Width}×{size.Height} DIP: actions reachable and labels fit; filename ellipsis intentional.");
+            await CheckDestinationCardsAsync();
+            report.Add($"Running {theme} {size.Width}×{size.Height} DIP: actions reachable, {count} destinations with visible speed and progress; filename ellipsis intentional.");
             if (capture)
             {
                 MainContentScroll.ChangeView(null, 0, null, true);
@@ -204,6 +213,7 @@ public sealed partial class MainWindow
         {
             ResizeForCurrentDpi(new SizeInt32(width, 540));
             await SettleLayoutAsync();
+            await CheckDestinationCardsAsync();
             if (Grid.GetRow(ShutdownCheck) != (Root.ActualWidth >= WideLayoutMinWidth ? 0 : 1))
                 throw new InvalidOperationException("Responsive state was stale after resizing.");
         }
@@ -212,6 +222,27 @@ public sealed partial class MainWindow
         report.Add("Raster logos have at least the physical pixels required by their rendered size; no bitmap upscaling.");
         await File.WriteAllTextAsync(reportPath, JsonSerializer.Serialize(new { Passed = true, Checks = report },
             new JsonSerializerOptions { WriteIndented = true }));
+    }
+
+    private async Task CheckDestinationCardsAsync()
+    {
+        MainContentScroll.ChangeView(null, MainContentScroll.ScrollableHeight, null, true);
+        await SettleLayoutAsync();
+        var last = _runningDestinations.Count - 1;
+        if (RunningDestinationList.TryGetElement(last) is not Border { Child: StackPanel content } card ||
+            content.Children[1] is not ProgressBar bar || content.Children[2] is not TextBlock speed ||
+            bar.ActualHeight < 6 || bar.Value <= 0 || speed.ActualHeight <= 0 ||
+            string.IsNullOrEmpty(speed.Text) || speed.IsTextTrimmed)
+            throw new InvalidOperationException("Destination progress or speed is missing or truncated.");
+        var bottom = speed.TransformToVisual(card).TransformPoint(new Point(0, speed.ActualHeight)).Y;
+        if (bottom > card.ActualHeight - card.Padding.Bottom + 1)
+            throw new InvalidOperationException($"Destination speed ends at {bottom} in a {card.ActualHeight} DIP card.");
+        if (last == 1)
+        {
+            var end = card.TransformToVisual(RunningDestinationList).TransformPoint(new Point(card.ActualWidth, 0));
+            if (end.Y > 1 || Math.Abs(end.X - RunningDestinationList.ActualWidth) > 2)
+                throw new InvalidOperationException("Two destinations must share the full row.");
+        }
     }
 
     private static void CheckImageResolution(DependencyObject parent)
