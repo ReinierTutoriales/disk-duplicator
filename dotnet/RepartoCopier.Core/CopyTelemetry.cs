@@ -69,6 +69,7 @@ public sealed record CopyDiagnosticsSnapshot(
     public double VerifyLogical10sBytesPerSecond { get; init; }
     public IReadOnlyList<DeviceIoSnapshot> DeviceSchedulers { get; init; } = [];
     public long CoalescedSourceBytes { get; init; }
+    public long ResidentSourceBytes { get; init; }
     public long DirectSourceReadBytes { get; init; }
     public long DirectSourceReadOperations { get; init; }
     public int DirectSourceFallbacks { get; init; }
@@ -110,7 +111,7 @@ internal sealed class CopyTelemetry
     private readonly SlidingByteRateWindow _verifyLogicalRate = new();
     private readonly ConcurrentQueue<IoRecoveryEvent> _ioRecoveryEvents = new();
     private IReadOnlyCollection<DeviceScheduler>? _deviceSchedulers;
-    private long _sourceReadBytes, _sourceReadTicks, _coalescedSourceBytes;
+    private long _sourceReadBytes, _sourceReadTicks, _coalescedSourceBytes, _residentSourceBytes;
     private long _directSourceReadBytes, _directSourceReadOperations;
     private int _directSourceFallbacks;
     private int _directDestinationFiles, _directDestinationFallbacks;
@@ -131,7 +132,12 @@ internal sealed class CopyTelemetry
         _deviceSchedulers = schedulers.ToArray();
 
 
-    internal void RecordCoalescedSourceBytes(int bytes) => AddBytes(ref _coalescedSourceBytes, bytes);
+    internal void RecordCoalescedSourceBytes(int bytes, bool resident)
+    {
+        AddBytes(ref _coalescedSourceBytes, bytes);
+        if (resident)
+            AddBytes(ref _residentSourceBytes, bytes);
+    }
 
     internal void RecordSourceRead(int bytes, TimeSpan elapsed)
     {
@@ -257,6 +263,7 @@ internal sealed class CopyTelemetry
             PeakCombinedBufferedBytes = Interlocked.Read(ref _peakCombinedBufferedBytes),
             DeviceSchedulers = devices,
             CoalescedSourceBytes = Interlocked.Read(ref _coalescedSourceBytes),
+            ResidentSourceBytes = Interlocked.Read(ref _residentSourceBytes),
             DirectSourceReadBytes = Interlocked.Read(ref _directSourceReadBytes),
             DirectSourceReadOperations = Interlocked.Read(ref _directSourceReadOperations),
             DirectSourceFallbacks = Volatile.Read(ref _directSourceFallbacks),

@@ -277,6 +277,7 @@ internal sealed class SharedFanoutBufferPool : IDisposable
             _remainingReferences = references;
         }
 
+        internal Action? BeforeReturn { private get; set; }
         internal int RemainingReferences => Math.Max(0, Volatile.Read(ref _remainingReferences));
         internal SourceBufferLease Buffer =>
             _buffer ?? throw new ObjectDisposedException(nameof(Lease));
@@ -296,6 +297,8 @@ internal sealed class SharedFanoutBufferPool : IDisposable
 
             var owner = Volatile.Read(ref _owner)
                 ?? throw new ObjectDisposedException(nameof(Lease));
+            BeforeReturn?.Invoke();
+            BeforeReturn = null;
             owner.ReleasePages(_pageIndex, _pageCount);
 
             Interlocked.Exchange(ref _buffer, null)?.Dispose();
