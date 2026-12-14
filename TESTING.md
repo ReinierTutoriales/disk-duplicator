@@ -26,6 +26,12 @@ dotnet build dotnet/RepartoCopier.WinUI/RepartoCopier.WinUI.csproj -c Release -r
 - Gobernadores adaptativos: RAM por bytes, prefetch, backpressure y trabajo CPU-bound.
 - Telemetría: source read/hash, buffer wait, FAN-OUT/backpressure, write, flush, commit, recovery y verify.
 
+## Progreso por unidad en WinUI
+
+Ejecutar `RepartoCopier.WinUI.exe --layout-check report.json` en Windows. La prueba usa datos sintéticos en los temas claro y oscuro. En 762 × 573 DIP, dos destinos USB al 5 % y al 12 % deben ocupar una fila completa. La barra debe medir al menos 6 DIP y la velocidad debe quedar dentro del margen inferior de la tarjeta. Con cinco destinos se comprueba el acceso a la última tarjeta mediante desplazamiento y al cruzar los 640 DIP en ambos sentidos.
+
+Para la revisión manual, repetir con escalado del 125 % y del 150 %, cambiar el tamaño de la ventana durante la copia y comprobar pausa, reanudación y finalización independiente de las unidades. El informe automático registra el DPI real del equipo.
+
 ## Baseline de rendimiento congelado
 
 El hot path actual es el baseline técnico. No cambiar tamaños de bloque, profundidad de prefetch, presupuesto de RAM, prioridad de proceso, afinidad CPU, concurrencia de verificación ni políticas de flush basándose únicamente en benchmarks virtualizados o en el nombre/tipo comercial del dispositivo.
