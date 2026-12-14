@@ -374,7 +374,7 @@
                         <TextBlock Text="Por destino" Style="{StaticResource SectionLabelStyle}"/>
                         <ItemsRepeater x:Name="RunningDestinationList">
                             <ItemsRepeater.Layout>
-                                <UniformGridLayout MinItemWidth="200" MinItemHeight="64" MinRowSpacing="8" MinColumnSpacing="8"
+                                <UniformGridLayout MinItemWidth="228" MinRowSpacing="8" MinColumnSpacing="8"
                                                    ItemsStretch="Fill" />
                             </ItemsRepeater.Layout>
                             <ItemsRepeater.ItemTemplate>
@@ -384,7 +384,7 @@
                                             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                                             ToolTipService.ToolTip="{x:Bind Detail, Mode=OneWay}"
                                             AutomationProperties.Name="{x:Bind Detail, Mode=OneWay}">
-                                        <StackPanel Spacing="8">
+                                        <StackPanel Spacing="6">
                                             <Grid ColumnSpacing="8">
                                                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                                 <Grid VerticalAlignment="Center">
@@ -403,10 +403,14 @@
                                                 <TextBlock Grid.Column="2" Text="{x:Bind Progress, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
                                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
                                             </Grid>
-                                            <ProgressBar Minimum="0" Maximum="100" Value="{x:Bind Percent, Mode=OneWay}"
+                                            <ProgressBar Height="6" MinHeight="6" Minimum="0" Maximum="100" Value="{x:Bind Percent, Mode=OneWay}"
                                                          ShowError="{x:Bind IsFailed, Mode=OneWay}" ShowPaused="{x:Bind IsPaused, Mode=OneWay}"
-                                                         AutomationProperties.Name="{x:Bind FullPath}" />
-                                            <TextBlock Text="{x:Bind DeviceLine, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
+                                                         AutomationProperties.Name="{x:Bind FullPath}">
+                                                <ProgressBar.Resources>
+                                                    <x:Double x:Key="ProgressBarTrackHeight">6</x:Double>
+                                                </ProgressBar.Resources>
+                                            </ProgressBar>
+                                            <TextBlock MinHeight="16" Text="{x:Bind DeviceLine, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                                        TextTrimming="CharacterEllipsis" MaxLines="1"/>
                                         </StackPanel>
