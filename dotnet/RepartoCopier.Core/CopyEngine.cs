@@ -390,7 +390,6 @@ public static class CopyEngine
     {
         var token = job.Token;
         EnsureThreadPoolHeadroom(copy.DestinationRoots.Length);
-        var expectedHashes = new ConcurrentDictionary<string, byte[]>(StringComparer.Ordinal);
         DestinationWorker[] workers = [];
         SharedFanoutBufferPool? bufferPool = null;
         var independentPools = new List<SharedFanoutBufferPool>();
@@ -442,10 +441,10 @@ public static class CopyEngine
             {
                 var capacity = IndependentPoolCapacity(workers.Length);
                 foreach (var _ in workers)
-                    independentPools.Add(new SharedFanoutBufferPool(capacity));
+                    independentPools.Add(new SharedFanoutBufferPool(capacity, job.Telemetry));
             }
             else
-                bufferPool = new SharedFanoutBufferPool(checked((int)SharedFanoutPoolBytes));
+                bufferPool = new SharedFanoutBufferPool(checked((int)SharedFanoutPoolBytes), job.Telemetry);
             var writerTasks = workers
                 .Select(worker => WriterLoopAsync(worker, options, job))
                 .ToArray();
@@ -461,6 +460,7 @@ public static class CopyEngine
                     // pool, so fast destinations keep reading at their own pace. All readers agree on one
                     // hash per file before any of them sends End, so a source that changes between reads
                     // stops the copy before a second destination commits divergent content.
+                    var expectedHashes = new ConcurrentDictionary<string, byte[]>(StringComparer.Ordinal);
                     var producers = workers.Select((worker, index) => Task.Run(async () =>
                     {
                         Exception? failure = null;
@@ -489,7 +489,7 @@ public static class CopyEngine
                 }
                 else
                 {
-                    await ProducerLoopAsync(copy, workers, progress, skipMasks, expectedHashes, job,
+                    await ProducerLoopAsync(copy, workers, progress, skipMasks, null, job,
                         bufferPool!, deviceSchedulers.SharedSourceScheduler, options.KeepGoing,
                         sourceReadAhead).ConfigureAwait(false);
                 }
@@ -661,7 +661,7 @@ public static class CopyEngine
         DestinationWorker[] workers,
         DestinationProgress[] progress,
         bool[][] skipMasks,
-        ConcurrentDictionary<string, byte[]> expectedHashes,
+        ConcurrentDictionary<string, byte[]>? expectedHashes,
         CopyJob job,
         SharedFanoutBufferPool bufferPool,
         DeviceScheduler? sharedSourceScheduler,
@@ -745,8 +745,8 @@ public static class CopyEngine
                 continue;
 
             var hash = sourceResult.Hash;
-            var agreed = expectedHashes.GetOrAdd(PathKey(entry.RelativePath), hash);
-            if (!ReferenceEquals(agreed, hash) && !hash.AsSpan().SequenceEqual(agreed))
+            var agreed = expectedHashes?.GetOrAdd(PathKey(entry.RelativePath), hash);
+            if (agreed is not null && !ReferenceEquals(agreed, hash) && !hash.AsSpan().SequenceEqual(agreed))
                 throw new SourceChangedException($"El origen cambió durante la copia: {entry.RelativePath}");
             active.RemoveAll(worker => !worker.IsActive);
             await DeliverAsync(active, new EndMessage(hash), job).ConfigureAwait(false);
@@ -864,7 +864,6 @@ public static class CopyEngine
                 reservedReferences,
                 token).ConfigureAwait(false);
             job.Telemetry.RecordBufferWait(Stopwatch.GetElapsedTime(poolStarted));
-            job.Telemetry.ObserveBuffer(bufferPool.UsedBytes, bufferPool.CapacityBytes);
             return new PendingSourceBlock(lease, reservedReferences, ReadSourceBlockAsync(lease, offset, token));
         }
 
@@ -1759,7 +1758,8 @@ public static class CopyEngine
             current.BackupPath,
             replacing);
         current.Committed = true;
-        worker.CompletedFiles.Add(PathKey(current.Entry.RelativePath));
+        if (options.Verify)
+            worker.CompletedFiles.Add(PathKey(current.Entry.RelativePath));
         job.Telemetry.RecordCommit(Stopwatch.GetElapsedTime(commitStarted));
         // A rename keeps the time set on the handle. ReplaceFile and a handle that refused the time get it by path.
         if (!timeOnHandle || replacing)

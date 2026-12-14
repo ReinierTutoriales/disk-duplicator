@@ -8,6 +8,23 @@ namespace RepartoCopier.Core.Tests;
 public sealed class SlidingByteRateWindowTests
 {
     [TestMethod]
+    public void IsolatedWriteAfterLongIdleCountsUntilEachWindowExpires()
+    {
+        var window = new SlidingByteRateWindow();
+        var second = Stopwatch.Frequency;
+        window.Record(500, 0);
+        window.Record(100, 20 * second);
+
+        var recent = window.Snapshot(21 * second);
+        Assert.AreEqual(20.0, recent.FiveSecondsBytesPerSecond, 0.001);
+        Assert.AreEqual(10.0, recent.TenSecondsBytesPerSecond, 0.001);
+        var older = window.Snapshot(26 * second);
+        Assert.AreEqual(0.0, older.FiveSecondsBytesPerSecond);
+        Assert.AreEqual(10.0, older.TenSecondsBytesPerSecond, 0.001);
+        Assert.AreEqual(0.0, window.Snapshot(31 * second).TenSecondsBytesPerSecond);
+    }
+
+    [TestMethod]
     public void FiveAndTenSecondRatesUseRealSlidingSamples()
     {
         var window = new SlidingByteRateWindow();

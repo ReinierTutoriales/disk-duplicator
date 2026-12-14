@@ -8,6 +8,22 @@ namespace RepartoCopier.Core.Tests;
 public sealed class IndependentSourceReadTests
 {
     [TestMethod]
+    public async Task CombinedPeakCountsOnlySimultaneousPagesAndWaitsForTheLastReference()
+    {
+        var telemetry = new CopyTelemetry();
+        var page = Environment.SystemPageSize;
+        using var first = new SharedFanoutBufferPool(4 * page, telemetry);
+        using var second = new SharedFanoutBufferPool(4 * page, telemetry);
+        using var held = await first.RentAsync(page + 1, page, 2, CancellationToken.None);
+        held.ReleaseReference();
+        using (await second.RentAsync(page, page, 1, CancellationToken.None))
+            Assert.AreEqual(3L * page, telemetry.Snapshot().PeakCombinedBufferedBytes);
+        held.ReleaseReference();
+        using var later = await second.RentAsync(3 * page, page, 1, CancellationToken.None);
+        Assert.AreEqual(3L * page, telemetry.Snapshot().PeakCombinedBufferedBytes);
+    }
+
+    [TestMethod]
     public async Task PoolsCannotBeHeldByAnotherDestination()
     {
         Assert.AreEqual(128 * 1024 * 1024, CopyEngine.IndependentPoolCapacity(2));
@@ -41,6 +57,7 @@ public sealed class IndependentSourceReadTests
                 Assert.AreEqual(true, job.IndependentSourceReads);
                 // Each destination records its own completion when its reader and writer finish.
                 Assert.IsTrue(job.Snapshot().All(snapshot => snapshot.CopyFinishedAt is not null));
+                Assert.IsTrue(job.DiagnosticsSnapshot().PeakCombinedBufferedBytes > 0);
                 Assert.AreEqual(2L * payload.Length, job.DiagnosticsSnapshot().SourceHashBytes);
                 Assert.AreEqual(2L * payload.Length, job.DiagnosticsSnapshot().SourceReadBytes);
             }
