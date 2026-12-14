@@ -8,6 +8,53 @@ namespace RepartoCopier.Core.Tests;
 public sealed class SharedFanoutBufferPoolTests
 {
     [TestMethod]
+    public async Task ConcurrentReleasesRecycleTheWholeBlockExactlyOnce()
+    {
+        var page = Environment.SystemPageSize;
+        using var pool = new SharedFanoutBufferPool(2 * page);
+        for (var round = 0; round < 64; round++)
+        {
+            using var lease = await pool.RentAsync(2 * page, page, 8, CancellationToken.None);
+            var waiting = pool.RentAsync(2 * page, page, 1, CancellationToken.None).AsTask();
+            var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releases = Enumerable.Range(0, 7).Select(async _ =>
+            {
+                await start.Task;
+                return lease.ReleaseReference();
+            }).ToArray();
+            start.SetResult();
+            var results = await Task.WhenAll(releases);
+            Assert.IsFalse(results.Any(last => last));
+            Assert.IsFalse(waiting.IsCompleted);
+            Assert.AreEqual(2 * page, pool.UsedBytes);
+            Assert.IsTrue(lease.ReleaseReference());
+            using var recycled = await waiting.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        Assert.AreEqual(0, pool.UsedBytes);
+    }
+
+    [TestMethod]
+    public async Task ConcurrentLastReferencesReturnAllPages()
+    {
+        var page = Environment.SystemPageSize;
+        using var pool = new SharedFanoutBufferPool(page);
+        for (var round = 0; round < 512; round++)
+        {
+            using var lease = await pool.RentAsync(page, page, 4, CancellationToken.None);
+            var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releases = Enumerable.Range(0, 4).Select(async _ =>
+            {
+                await start.Task;
+                return lease.ReleaseReference();
+            }).ToArray();
+            start.SetResult();
+            var results = await Task.WhenAll(releases);
+            Assert.AreEqual(1, results.Count(last => last));
+            Assert.AreEqual(0, pool.UsedBytes);
+        }
+    }
+
+    [TestMethod]
     public async Task FreeRunCrossingSearchCursorCanBeRentedWithoutWaiting()
     {
         var page = Math.Max(4096, Environment.SystemPageSize);

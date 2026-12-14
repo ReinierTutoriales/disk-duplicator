@@ -770,7 +770,7 @@ public static class CopyEngine
         // At most one source read is ever in flight. With readAhead the next block is requested as soon as the
         // current read completes and overlaps its hashing and delivery. Renting its buffer runs in the
         // background: with a full pool the block already in memory is still delivered instead of waiting.
-        using var readAheadCancel = CancellationTokenSource.CreateLinkedTokenSource(job.Token);
+        using var readAheadCancel = readAhead ? CancellationTokenSource.CreateLinkedTokenSource(job.Token) : null;
         Task<PendingSourceBlock>? next = null;
         try
         {
@@ -800,7 +800,7 @@ public static class CopyEngine
                         throw new SourceChangedException($"El origen cambió de tamaño durante la copia: {entry.RelativePath}");
 
                     totalRead += read;
-                    if (readAhead && totalRead < entry.Size)
+                    if (readAheadCancel is not null && totalRead < entry.Size)
                         next = BeginSourceBlockAsync(totalRead, readAheadCancel.Token);
 
                     var hashStarted = Stopwatch.GetTimestamp();
@@ -838,7 +838,7 @@ public static class CopyEngine
         {
             // Never release a buffer or close the file under a read that is still running. A rent still waiting
             // for pool space is cancelled first, so leaving can never hang on a full pool.
-            if (next is not null)
+            if (next is not null && readAheadCancel is not null)
             {
                 readAheadCancel.Cancel();
                 try
@@ -913,7 +913,7 @@ public static class CopyEngine
     /// <summary>The source differed from its snapshot or between reads: no copy of it can be trusted.</summary>
     internal sealed class SourceChangedException(string message) : IOException(message);
 
-    private sealed record PendingSourceBlock(SharedFanoutBufferPool.Lease Lease, int ReservedReferences, Task<int> Read);
+    private readonly record struct PendingSourceBlock(SharedFanoutBufferPool.Lease Lease, int ReservedReferences, Task<int> Read);
 
     private static FileStream OpenSourceStream(string path) =>
         new(path, new FileStreamOptions
@@ -1547,9 +1547,26 @@ public static class CopyEngine
         if (current.PendingWrites.Count == 0)
             return null;
 
-        var pending = current.PendingWrites.ToArray();
-        current.PendingWrites.Clear();
-        var results = await Task.WhenAll(pending).ConfigureAwait(false);
+        PendingWriteResult[] results;
+        if (current.PendingWrites.Count == 1)
+        {
+            // The normal one-operation window needs no task array or WhenAll on success.
+            var write = current.PendingWrites[0];
+            current.PendingWrites.Clear();
+            var result = await write.ConfigureAwait(false);
+            if (result.Status == PendingWriteStatus.Success)
+            {
+                current.ClearDirectFallbackRequest();
+                return null;
+            }
+            results = [result];
+        }
+        else
+        {
+            var pending = current.PendingWrites.ToArray();
+            current.PendingWrites.Clear();
+            results = await Task.WhenAll(pending).ConfigureAwait(false);
+        }
 
         var failure = results.FirstOrDefault(result => result.Status == PendingWriteStatus.Failed);
         if (failure is not null)
