@@ -13,6 +13,7 @@ internal sealed class SlidingByteRateWindow
     private readonly object _gate = new();
     private readonly Queue<Sample> _samples = new();
     private long _totalBytes;
+    private int _lastBytes;
 
     internal void Record(int bytes) => Record(bytes, Stopwatch.GetTimestamp());
 
@@ -23,6 +24,7 @@ internal sealed class SlidingByteRateWindow
         lock (_gate)
         {
             _totalBytes = checked(_totalBytes + bytes);
+            _lastBytes = bytes;
             _samples.Enqueue(new Sample(timestamp, _totalBytes));
             TrimLocked(timestamp);
         }
@@ -35,31 +37,40 @@ internal sealed class SlidingByteRateWindow
         lock (_gate)
         {
             TrimLocked(now);
+            var five = now - 5 * Stopwatch.Frequency;
+            var ten = now - 10 * Stopwatch.Frequency;
+            Sample? tenBaseline = null;
+            Sample? fiveBaseline = null;
+            foreach (var sample in _samples)
+            {
+                if (sample.Timestamp < ten)
+                    continue;
+                tenBaseline ??= sample;
+                if (sample.Timestamp >= five)
+                {
+                    fiveBaseline = sample;
+                    break;
+                }
+            }
+
             return new SlidingByteRateSnapshot(
-                RateLocked(now, TimeSpan.FromSeconds(5)),
-                RateLocked(now, TimeSpan.FromSeconds(10)));
+                RateLocked(fiveBaseline, five, now),
+                RateLocked(tenBaseline, ten, now));
         }
     }
 
-    private double RateLocked(long now, TimeSpan window)
+    private double RateLocked(Sample? baseline, long cutoff, long now)
     {
-        if (_totalBytes <= 0 || _samples.Count == 0)
+        if (baseline is not { } first)
             return 0;
 
-        var cutoff = now - (long)(window.TotalSeconds * Stopwatch.Frequency);
-        var baseline = _samples.Peek();
-        foreach (var sample in _samples)
-        {
-            baseline = sample;
-            if (sample.Timestamp >= cutoff)
-                break;
-        }
+        // A single write after a quiet interval has no second sample to subtract from.
+        // Count that write over the full window, keeping the first-ever sample as the initial baseline.
+        if (first.TotalBytes == _totalBytes && _totalBytes > _lastBytes && first.Timestamp > cutoff)
+            return _lastBytes / Stopwatch.GetElapsedTime(cutoff, now).TotalSeconds;
 
-        var elapsed = Stopwatch.GetElapsedTime(Math.Max(baseline.Timestamp, cutoff), now).TotalSeconds;
-        if (elapsed <= 0)
-            return 0;
-        var bytes = Math.Max(0L, _totalBytes - baseline.TotalBytes);
-        return bytes / elapsed;
+        var elapsed = Stopwatch.GetElapsedTime(first.Timestamp, now).TotalSeconds;
+        return elapsed > 0 ? (_totalBytes - first.TotalBytes) / elapsed : 0;
     }
 
     private void TrimLocked(long now)
