@@ -40,9 +40,6 @@ public sealed partial class MainWindow : Window
         _taskbar = new TaskbarProgress(WinRT.Interop.WindowNative.GetWindowHandle(this));
         _notifier = new CompletionNotifier(this);
         DestinationList.ItemsSource = _destinations;
-        var destinationLayout = (Microsoft.UI.Xaml.Controls.UniformGridLayout)RunningDestinationList.Layout;
-        _runningDestinations.CollectionChanged += (_, _) =>
-            destinationLayout.MaximumRowsOrColumns = Math.Max(1, _runningDestinations.Count);
         RunningDestinationList.ItemsSource = _runningDestinations;
         _destinations.CollectionChanged += (_, _) => UpdateDestinationSummary();
         UpdateDestinationSummary();
