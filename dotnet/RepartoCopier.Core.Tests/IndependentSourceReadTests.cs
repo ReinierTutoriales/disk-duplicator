@@ -66,20 +66,23 @@ public sealed class IndependentSourceReadTests
     }
 
     [TestMethod]
-    public async Task FastDestinationCommitsWhileSlowReaderStillOwnsItsFullPool()
+    [DataRow(2)]
+    [DataRow(4)]
+    [DataRow(8)]
+    public async Task FastDestinationCommitsWhileSlowReaderStillOwnsItsFullPool(int count)
     {
         if (!OperatingSystem.IsWindows())
             Assert.Inconclusive("Requires the Windows storage implementation.");
 
         // More than one reader's pool: the blocked writer cannot let its producer finish reading.
-        var payload = Payload(CopyEngine.IndependentPoolCapacity(2) + 1, 253);
+        var payload = Payload(CopyEngine.IndependentPoolCapacity(count) + 1, 253);
         var (job, destinations, cleanup) = await RunWithSourceAsync(payload,
             device => device with { PhysicalDeviceNumber = 0, MediaKind = StorageMediaKind.SolidState,
                 BusType = "NVMe", IsNetwork = false },
-            whileSlowDeviceBlocked: async (running, fastRoot) =>
+            whileSlowDeviceBlocked: async (running, roots) =>
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
-                while (running.Snapshot()[0].Phase != DestinationPhase.Done)
+                while (running.Snapshot().Where((_, index) => index != 1).Any(item => item.Phase != DestinationPhase.Done))
                 {
                     Assert.IsFalse(running.Completion.IsCompleted, "Job ended before the fast destination finished.");
                     await Task.Delay(25, timeout.Token);
@@ -88,9 +91,12 @@ public sealed class IndependentSourceReadTests
                 Assert.AreEqual(true, running.IndependentSourceReads);
                 Assert.IsFalse(running.Completion.IsCompleted);
                 Assert.IsNull(running.Snapshot()[1].CopyFinishedAt);
-                var fast = await File.ReadAllBytesAsync(Path.Combine(fastRoot, "payload.bin"));
-                Assert.IsTrue(payload.AsSpan().SequenceEqual(fast));
-            });
+                foreach (var root in roots.Where((_, index) => index != 1))
+                {
+                    var fast = await File.ReadAllBytesAsync(Path.Combine(root, "payload.bin"));
+                    Assert.IsTrue(payload.AsSpan().SequenceEqual(fast));
+                }
+            }, destinationCount: count);
         if (job is null) return;
         await using (job)
         {
@@ -165,11 +171,11 @@ public sealed class IndependentSourceReadTests
         return payload;
     }
 
-    // Real preflight, paths, writers, hashing and file-system I/O; only the source classification is
-    // overridden, because the CI runner's disk does not report the media under test.
+    // Real preflight, paths, writers, hashing and file-system I/O; device profiles are simulated
+    // because the CI runner has no mixed physical disk array.
     private static async Task<(CopyJob? Job, string[] Destinations, Action Cleanup)> RunWithSourceAsync(
         byte[] payload, Func<StorageDeviceInfo, StorageDeviceInfo> classify, Action<string>? afterPreflight = null,
-        Func<CopyJob, string, Task>? whileSlowDeviceBlocked = null)
+        Func<CopyJob, string[], Task>? whileSlowDeviceBlocked = null, int destinationCount = 2)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -183,8 +189,8 @@ public sealed class IndependentSourceReadTests
         try
         {
             var source = Directory.CreateDirectory(Path.Combine(root, "Source")).FullName;
-            var destinations = new[] { "Fast", "Slow" }.Select(name =>
-                Directory.CreateDirectory(Path.Combine(root, name)).FullName).ToArray();
+            var destinations = Enumerable.Range(0, destinationCount).Select(index =>
+                Directory.CreateDirectory(Path.Combine(root, $"Destination-{index}")).FullName).ToArray();
             await File.WriteAllBytesAsync(Path.Combine(source, "payload.bin"), payload);
             var plan = CopyPlan.Create(source, destinations, ExistingFilePolicy.ReplaceAll, keepGoing: false);
             var prepared = typeof(CopyEngine).GetMethod("Preflight", BindingFlags.NonPublic | BindingFlags.Static)!
@@ -200,7 +206,20 @@ public sealed class IndependentSourceReadTests
             {
                 devices = (StorageDeviceInfo[])prepared.GetType().GetProperty("DestinationDevices")!.GetValue(prepared)!;
                 for (int i = 0; i < devices.Length; i++)
-                    devices[i] = devices[i] with { PhysicalDeviceNumber = (uint)i + 1 };
+                {
+                    var (bus, media) = (i % 4) switch
+                    {
+                        0 => ("NVMe", StorageMediaKind.SolidState),
+                        1 => ("USB", StorageMediaKind.Rotational),
+                        2 => ("SATA", StorageMediaKind.SolidState),
+                        _ => ("SATA", StorageMediaKind.Rotational),
+                    };
+                    devices[i] = devices[i] with
+                    {
+                        PhysicalDeviceNumber = (uint)i + 1, BusType = bus, MediaKind = media,
+                        SharesPhysicalDevice = false, IsNetwork = false,
+                    };
+                }
                 job.SetPaused(true);
             }
             var run = (Task)typeof(CopyEngine).GetMethod("RunAsync", BindingFlags.NonPublic | BindingFlags.Static)!
@@ -216,7 +235,7 @@ public sealed class IndependentSourceReadTests
                 using (await slow.AcquireIoAsync(1, job.Token))
                 {
                     job.SetPaused(false);
-                    await whileSlowDeviceBlocked(job, effective[0]);
+                    await whileSlowDeviceBlocked(job, effective);
                 }
             }
             await job.Completion.WaitAsync(TimeSpan.FromSeconds(120));
