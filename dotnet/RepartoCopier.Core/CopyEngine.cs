@@ -889,7 +889,7 @@ public static class CopyEngine
         {
             var length = (int)Math.Min(readBufferSize, entry.Size - offset);
             return coordinator.ReadAsync(entry.SourcePath, offset, lease.Memory[..length],
-                () => ReadSourceBlockAsync(lease, offset, token), token);
+                () => ReadSourceBlockAsync(lease, offset, token), token, lease);
         }
 
         async Task<int> ReadSourceBlockAsync(SharedFanoutBufferPool.Lease lease, long offset, CancellationToken token)
