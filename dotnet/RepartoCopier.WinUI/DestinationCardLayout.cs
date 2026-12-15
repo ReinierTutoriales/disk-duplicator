@@ -12,7 +12,7 @@ namespace RepartoCopier.WinUI;
 public sealed class DestinationCardLayout : NonVirtualizingLayout
 {
     public double MinItemWidth { get; set; } = 228;
-    public double Spacing { get; set; } = 8;
+    public double Spacing { get; set; } = 12;
 
     protected override Size MeasureOverride(NonVirtualizingLayoutContext context, Size availableSize)
     {

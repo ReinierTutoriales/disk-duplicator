@@ -374,7 +374,7 @@
                         <TextBlock Text="Por destino" Style="{StaticResource SectionLabelStyle}"/>
                         <ItemsRepeater x:Name="RunningDestinationList">
                             <ItemsRepeater.Layout>
-                                <local:DestinationCardLayout MinItemWidth="228" Spacing="8" />
+                                <local:DestinationCardLayout MinItemWidth="228" Spacing="12" />
                             </ItemsRepeater.Layout>
                             <ItemsRepeater.ItemTemplate>
                                 <DataTemplate x:DataType="local:RunningDestinationRow">
