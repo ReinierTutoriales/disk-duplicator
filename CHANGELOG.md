@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.4.0 — destinos independientes, lecturas NVMe compartidas y progreso por destino adaptable
+
+- Destinos independientes: al terminar de escribir, cada destino cierra su recuperación y libera su búfer sin esperar a los demás. Sin verificación final, «Copiado» indica que ya se soltó el bloqueo de esa unidad; con verificación, los bloqueos se mantienen hasta la comprobación conjunta.
+- Origen NVMe con destinos NVMe en discos separados: las peticiones del mismo archivo, desplazamiento y longitud pueden compartir una lectura en curso o un bloque aún residente. Cada lector usa su propio búfer y valida su BLAKE3. Con el origen en otro disco, cada lector adelanta un bloque mientras calcula el hash.
+- Pool FAN-OUT: corregida una carrera al liberar bloques compartidos; solo la última referencia devuelve el rango al pool, una vez por bloque.
+- Memoria y telemetría: el índice de hashes solo existe con lectores independientes y el registro de rutas completadas solo con verificación. Nuevos `PeakCombinedBufferedBytes`, `CoalescedSourceBytes` y `ResidentSourceBytes`.
+- Interfaz: las tarjetas «Por destino» vuelven a mostrarse y se adaptan al ancho; cada tarjeta se mide con su contenido y la barra y la velocidad no se recortan.
+- Dependencias: Windows App SDK 2.7.0, WebView2 1.0.4370.26, Windows SDK BuildTools MSIX 1.7.261119100; herramientas de test Microsoft.Identity.Client y Extensions.Msal 4.93.0.
+
 ## v2.3.0 — .NET 11, robustez del motor y dependencias al día
 
 - Origen truncado después del análisis: ahora se trata como origen cambiado y detiene todos los destinos, con lectura directa y con búfer por igual. Antes, con lectura directa a mitad de archivo fallaba con un error de argumento sin clasificar, y un origen ya truncado al abrirlo contaba como error de ese archivo con «Continuar si falla un archivo».
