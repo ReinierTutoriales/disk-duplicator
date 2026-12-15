@@ -1,11 +1,11 @@
 # RepartoCopier — Agent Instructions
 
 ## Project
-Windows desktop disk duplicator (C# / .NET 11 / WinUI 3). Copies one source to multiple destinations via FAN-OUT while preserving full folder structure, integrity, recovery, and native OS behavior. Version 2.3.0+ on main.
+Windows desktop disk duplicator (C# / .NET 11 / WinUI 3). Copies one source to multiple destinations via FAN-OUT while preserving full folder structure, integrity, recovery, and native OS behavior. Version 2.4.0+ on main.
 
 ## Stack
 - C# / .NET 11 (SDK 11.0.100+)
-- WinUI 3 + Windows App SDK 2.6
+- WinUI 3 + Windows App SDK 2.7
 - Solution: `RepartoCopier.sln`
 - Core: `dotnet/RepartoCopier.Core`
 - UI: `dotnet/RepartoCopier.WinUI`

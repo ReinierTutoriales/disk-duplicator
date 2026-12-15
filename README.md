@@ -4,7 +4,7 @@ RepartoCopier es una aplicación de escritorio para Windows que copia un origen 
 
 ## Versión actual
 
-**RepartoCopier v2.3.0** pasa a .NET 11 y Windows App SDK 2.6, refuerza el motor ante orígenes truncados, destinos colgados y fallos al liberar memoria, y actualiza todas las dependencias. La versión histórica v1.4.3 permanece publicada sin modificaciones.
+**RepartoCopier v2.4.0** libera cada destino en cuanto termina, comparte lecturas NVMe coincidentes entre destinos sin perder la validación BLAKE3 de cada lector, recupera el progreso por destino con tarjetas adaptables y actualiza Windows App SDK a 2.7. La versión histórica v1.4.3 permanece publicada sin modificaciones.
 
 Se distribuye como un único ejecutable autocontenido (`RepartoCopier.WinUI.exe`, sin instalación ni archivos al lado) dentro de `RepartoCopier-vX.Y.Z-win-x64.zip`, con `SHA256SUMS.txt` y atestación de procedencia. La primera vez que se abre cada versión, .NET la extrae en `%TEMP%\.net`; al arrancar, la app borra las extracciones de versiones anteriores que no estén en uso.
 
@@ -12,7 +12,7 @@ Se distribuye como un único ejecutable autocontenido (`RepartoCopier.WinUI.exe`
 
 - C# y .NET 11
 - WinUI 3 + XAML
-- Windows App SDK 2.6
+- Windows App SDK 2.7
 - Windows 10 2004 (19041) o posterior
 - x64
 
